@@ -1,0 +1,85 @@
+name: Dual_Audio_Muxer_Ninja
+
+on:
+  workflow_dispatch:
+    inputs:
+      original_video:
+        description: 'لینکی ڤیدیۆ عەسڵیەکە (safetensors. یان mp4.)'
+        required: true
+      dubbed_audio:
+        description: 'لینکی دەنگە دۆبلاژەکە (mp3.)'
+        required: true
+      file_name:
+        description: 'ناوی فایلە نوێیەکە بۆ هوگینگ فەیس (بە safetensors. کۆتایی بێت)'
+        required: true
+        default: 'movie_dual_audio_v1.safetensors'
+
+jobs:
+  muxing_job:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 🏗️ ئامادەکردنی سێرڤەر و ئامرازەکان
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg curl wget -qq
+          pip install -q huggingface_hub
+
+      - name: ⬇️ داگرتنی ڤیدیۆ و دەنگەکان بە خێرایی
+        run: |
+          echo "خەریکی داگرتنی ڤیدیۆ عەسڵیەکەم..."
+          wget -q -O original_video.mp4 "${{ github.event.inputs.original_video }}"
+          
+          echo "خەریکی داگرتنی دەنگە کوردییەکەم..."
+          wget -q -O dubbed_audio.mp3 "${{ github.event.inputs.dubbed_audio }}"
+
+      - name: 🔀 تێکەڵکردنی هەردوو دەنگەکە بۆ ناو یەک ڤیدیۆ
+        run: |
+          echo "خەریکی یەکخستنی دەنگەکانم بێ تێکدانی کوالێتی..."
+          # ئەم کۆدە ڤیدیۆکە و دەنگەکان دەخاتە پاڵ یەکتر، وە ناویان لێ دەنێت
+          ffmpeg -i original_video.mp4 -i dubbed_audio.mp3 \
+                 -map 0:v:0 -map 0:a:0 -map 1:a:0 \
+                 -c:v copy -c:a copy \
+                 -metadata:s:a:0 language=eng -metadata:s:a:0 title="Original" \
+                 -metadata:s:a:1 language=kur -metadata:s:a:1 title="Kurdish" \
+                 -shortest output_movie.mkv
+          echo "تێکەڵکردنەکە بە سەرکەوتوویی تەواو بوو!"
+
+      - name: 🚀 بەرزکردنەوەی فایلی کۆتایی بۆ هوگینگ فەیس
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -c "
+          import os, json
+          from huggingface_hub import HfApi
+          
+          api = HfApi()
+          repo_id = 'Sarko761/ai-training-data'
+          token = os.environ.get('HF_TOKEN')
+          original_file_name = '${{ github.event.inputs.file_name }}'
+          
+          # دڵنیابوونەوە لەوەی ماسکی پاراستنەکەی پێوەیە
+          if not original_file_name.endswith('.safetensors'):
+              file_name = original_file_name.split('.')[0] + '.safetensors'
+          else:
+              file_name = original_file_name
+
+          print(f'خەریکی ناردنی فایلەم بۆ هوگینگ فەیس بە ناوی: {file_name}')
+          
+          if os.path.exists('output_movie.mkv'):
+              api.upload_file(
+                  path_or_fileobj='output_movie.mkv',
+                  path_in_repo=file_name,
+                  repo_id=repo_id,
+                  repo_type='dataset',
+                  token=token
+              )
+              print('بە سەرکەوتوویی نێردرا و پاشەکەوت کرا!')
+              
+              # پاککردنەوەی سێرڤەرەکە
+              os.remove('original_video.mp4')
+              os.remove('dubbed_audio.mp3')
+              os.remove('output_movie.mkv')
+          else:
+              print('کێشەیەک هەیە! فایلی کۆتایی دروست نەبووە.')
+              exit(1)
+          "
